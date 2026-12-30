@@ -7,7 +7,9 @@ const page = usePage();
 const currentLocale = computed(() => page.props.locale || 'ar');
 
 const props = defineProps({
-    roles: { type: Array, default: () => [] }
+    roles: { type: Array, default: () => [] },
+    families: { type: Array, default: () => [] },
+    returnTo: { type: String, default: 'users' },
 });
 
 const form = useForm({
@@ -19,7 +21,14 @@ const form = useForm({
     password_confirmation: '',
     role: 'student',
     specialty: '',
-    grade_level: ''
+    grade_level: '',
+    family_id: '',
+    from: props.returnTo === 'students' ? 'students' : '',
+});
+
+const selectedFamily = computed(() => {
+    const id = Number(form.family_id);
+    return props.families.find((family) => Number(family.id) === id) ?? null;
 });
 
 // إن لم تطابق form.role أي :value في الخيارات (اختلاف حالة الأحرف أو اسم غير موجود) يبقى الـ select فارغاً في المتصفح
@@ -67,6 +76,7 @@ const t = (key) => {
         en: {
             create_user: 'Create New User',
             back_to_users: 'Back to Users',
+            back_to_students: 'Back to Students',
             name: 'Full Name',
             email: 'Email Address',
             notification_email: 'Notification email',
@@ -87,11 +97,16 @@ const t = (key) => {
             specialty_placeholder: 'Optional',
             grade_level: 'Grade / class',
             grade_level_placeholder: 'Optional',
+            family: 'Family',
+            family_placeholder: 'No family',
+            family_help: 'If the selected family has a notification email, student emails will be sent there.',
+            family_email_used: 'Family notification email',
             optional: 'Optional'
         },
         ar: {
             create_user: 'إنشاء مستخدم جديد',
             back_to_users: 'العودة للمستخدمين',
+            back_to_students: 'العودة للطلاب',
             name: 'الاسم الكامل',
             email: 'البريد الإلكتروني',
             notification_email: 'بريد الإشعارات',
@@ -112,13 +127,25 @@ const t = (key) => {
             specialty_placeholder: 'اختياري',
             grade_level: 'الصف الدراسي',
             grade_level_placeholder: 'اختياري',
+            family: 'العائلة',
+            family_placeholder: 'بدون عائلة',
+            family_help: 'إذا كانت العائلة المختارة لديها بريد إشعارات، تُرسل رسائل الطالب إلى ذلك البريد.',
+            family_email_used: 'بريد إشعارات العائلة',
             optional: 'اختياري'
         }
     };
     return translations[currentLocale.value]?.[key] || key;
 };
 
+const backHref = computed(() => (
+    props.returnTo === 'students' ? route('admin.students.index') : route('admin.users.index')
+));
+const backLabel = computed(() => (
+    props.returnTo === 'students' ? t('back_to_students') : t('back_to_users')
+));
+
 const submit = () => {
+    form.from = props.returnTo === 'students' ? 'students' : '';
     form.post(route('admin.users.store'));
 };
 </script>
@@ -133,11 +160,11 @@ const submit = () => {
                 <h1 class="text-3xl font-bold text-gray-900">{{ t('create_user') }}</h1>
                 <p class="text-gray-600 mt-2">{{ currentLocale === 'ar' ? 'إضافة مستخدم جديد للنظام' : 'Add a new user to the system' }}</p>
             </div>
-            <Link :href="route('admin.users.index')" class="bg-gray-600 text-white px-6 py-3 rounded-lg hover:bg-gray-700 transition-all duration-200 shadow-md hover:shadow-lg">
+            <Link :href="backHref" class="bg-gray-600 text-white px-6 py-3 rounded-lg hover:bg-gray-700 transition-all duration-200 shadow-md hover:shadow-lg">
                 <svg class="w-5 h-5 inline mr-2 rtl:mr-0 rtl:ml-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18"></path>
                 </svg>
-                {{ t('back_to_users') }}
+                {{ backLabel }}
             </Link>
         </div>
 
@@ -365,10 +392,35 @@ const submit = () => {
                     <div v-if="form.errors.grade_level" class="mt-2 text-sm text-red-600">{{ form.errors.grade_level }}</div>
                 </div>
 
+                <!-- Student: family (optional) -->
+                <div v-if="isStudent" class="group">
+                    <label for="family_id" class="block text-sm font-semibold text-gray-800 mb-3 transition-colors group-focus-within:text-indigo-600">
+                        {{ t('family') }}
+                        <span class="text-gray-400 font-normal text-xs mr-1 rtl:mr-0 rtl:ml-1">({{ t('optional') }})</span>
+                    </label>
+                    <select
+                        id="family_id"
+                        v-model="form.family_id"
+                        :dir="currentLocale === 'ar' ? 'rtl' : 'ltr'"
+                        class="block w-full min-h-[3.25rem] px-4 py-3 text-base leading-normal text-gray-900 bg-white border border-gray-300 rounded-xl shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 [color-scheme:light]"
+                        :class="{ 'ring-2 ring-red-500 border-red-300': form.errors.family_id }"
+                    >
+                        <option value="">{{ t('family_placeholder') }}</option>
+                        <option v-for="family in families" :key="family.id" :value="family.id">
+                            {{ family.name }} — {{ family.phone }}
+                        </option>
+                    </select>
+                    <p class="mt-2 text-xs text-gray-500">{{ t('family_help') }}</p>
+                    <p v-if="selectedFamily?.notification_email" class="mt-1 text-xs text-indigo-600">
+                        {{ t('family_email_used') }}: {{ selectedFamily.notification_email }}
+                    </p>
+                    <div v-if="form.errors.family_id" class="mt-2 text-sm text-red-600">{{ form.errors.family_id }}</div>
+                </div>
+
                 <!-- Action Buttons -->
                 <div class="bg-gray-50 -mx-8 -mb-8 px-8 py-6 mt-8">
                     <div class="flex items-center justify-between">
-                        <Link :href="route('admin.users.index')" class="group flex items-center px-6 py-3 text-gray-600 bg-white border border-gray-300 rounded-xl hover:bg-gray-50 hover:border-gray-400 transition-all duration-200 shadow-sm hover:shadow-md">
+                        <Link :href="backHref" class="group flex items-center px-6 py-3 text-gray-600 bg-white border border-gray-300 rounded-xl hover:bg-gray-50 hover:border-gray-400 transition-all duration-200 shadow-sm hover:shadow-md">
                             <svg class="w-5 h-5 mr-2 rtl:mr-0 rtl:ml-2 group-hover:-translate-x-1 rtl:group-hover:translate-x-1 transition-transform duration-200" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18"></path>
                             </svg>

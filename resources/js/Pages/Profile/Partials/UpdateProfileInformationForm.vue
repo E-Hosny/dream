@@ -19,6 +19,7 @@ const roles = user?.roles || [];
 const canSetNotificationEmail = Array.isArray(roles)
     ? roles.some((role) => ['teacher', 'student'].includes(String(role).toLowerCase()))
     : false;
+const familyNotificationEmail = user?.family_notification_email || null;
 
 const form = useForm({
     name: user.name,
@@ -103,8 +104,18 @@ const form = useForm({
                 </div>
             </div>
 
+            <div v-if="familyNotificationEmail" class="group">
+                <label class="block text-sm font-semibold text-gray-800 mb-3">
+                    Family Notification Email
+                </label>
+                <p class="text-gray-900 bg-gray-50 rounded-xl px-4 py-4">{{ familyNotificationEmail }}</p>
+                <p class="mt-2 text-xs text-gray-500">
+                    System notifications for this student are sent to the family email.
+                </p>
+            </div>
+
             <!-- Notification Email -->
-            <div v-if="canSetNotificationEmail" class="group">
+            <div v-if="canSetNotificationEmail && !familyNotificationEmail" class="group">
                 <label for="notification_email" class="block text-sm font-semibold text-gray-800 mb-3 transition-colors group-focus-within:text-emerald-600">
                     Notification Email
                 </label>

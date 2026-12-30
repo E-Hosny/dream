@@ -54,6 +54,9 @@ Route::middleware(['auth', 'role.redirect'])->group(function () {
         
         // Students management
         Route::get('/students', [App\Http\Controllers\Admin\UserController::class, 'students'])->name('students.index');
+
+        // Families management
+        Route::resource('families', App\Http\Controllers\Admin\FamilyController::class);
         
         // Courses management
         Route::resource('courses', App\Http\Controllers\Admin\CourseController::class);

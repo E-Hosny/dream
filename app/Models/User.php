@@ -4,6 +4,7 @@ namespace App\Models;
 
 // use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Foundation\Auth\User as Authenticatable;
@@ -27,8 +28,13 @@ class User extends Authenticatable
         "phone",
         "specialty",
         "grade_level",
+        "family_id",
         "password",
         "zoom_account_id",
+    ];
+
+    protected $appends = [
+        'effective_notification_email',
     ];
 
     /**
@@ -60,9 +66,25 @@ class User extends Authenticatable
      */
     public function routeNotificationForMail($notification = null): string
     {
+        $familyEmail = $this->familyNotificationEmail();
+        if ($familyEmail !== null) {
+            return $familyEmail;
+        }
+
         $notificationEmail = trim((string) ($this->notification_email ?? ''));
 
         return $notificationEmail !== '' ? $notificationEmail : (string) $this->email;
+    }
+
+    public function familyNotificationEmail(): ?string
+    {
+        if (! $this->family_id) {
+            return null;
+        }
+
+        $family = $this->relationLoaded('family') ? $this->family : $this->family()->first();
+
+        return $family?->notificationEmail();
     }
 
     /**
@@ -90,6 +112,11 @@ class User extends Authenticatable
     public function courseEnrollments(): HasMany
     {
         return $this->hasMany(CourseEnrollment::class, 'student_id');
+    }
+
+    public function family(): BelongsTo
+    {
+        return $this->belongsTo(Family::class);
     }
 
     // العلاقة مع Zoom Account

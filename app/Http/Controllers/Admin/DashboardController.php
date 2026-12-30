@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Models\Course;
 use App\Models\CourseEnrollment;
+use App\Models\Family;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 
@@ -17,6 +18,7 @@ class DashboardController extends Controller
             'totalUsers' => User::count(),
             'totalTeachers' => User::role('teacher')->count(),
             'totalStudents' => User::role('student')->count(),
+            'totalFamilies' => Family::count(),
             'totalCourses' => Course::count(),
             'publishedCourses' => Course::where('status', 'published')->count(),
             'totalEnrollments' => CourseEnrollment::count(),

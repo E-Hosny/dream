@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
+use App\Models\Family;
 use App\Models\User;
 use App\Models\ZoomAccount;
 use Illuminate\Http\Request;
@@ -37,17 +38,23 @@ class UserController extends Controller
         ]);
     }
 
-    public function create()
+    public function create(Request $request)
     {
         $roles = Role::all();
         
         return Inertia::render('Admin/Users/Create', [
-            'roles' => $roles
+            'roles' => $roles,
+            'families' => $this->familiesForSelect(),
+            'returnTo' => $this->returnContext($request),
         ]);
     }
 
     public function store(Request $request)
     {
+        if (! $request->filled('family_id')) {
+            $request->merge(['family_id' => null]);
+        }
+
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'email' => ['required', 'string', 'email', 'max:255', 'unique:users'],
@@ -57,6 +64,7 @@ class UserController extends Controller
             'phone' => ['nullable', 'string', 'max:30'],
             'specialty' => ['nullable', 'string', 'max:255'],
             'grade_level' => ['nullable', 'string', 'max:255'],
+            'family_id' => ['nullable', 'integer', 'exists:families,id'],
         ]);
 
         $role = strtolower($validated['role']);
@@ -69,41 +77,50 @@ class UserController extends Controller
             'phone' => $this->nullableString($validated['phone'] ?? null),
             'specialty' => $role === 'teacher' ? $this->nullableString($validated['specialty'] ?? null) : null,
             'grade_level' => $role === 'student' ? $this->nullableString($validated['grade_level'] ?? null) : null,
+            'family_id' => $role === 'student' ? ($validated['family_id'] ?? null) : null,
             'password' => Hash::make($validated['password']),
         ]);
 
         $user->assignRole($validated['role']);
 
-        return redirect()->route('admin.users.index')->with('success', 'تم إنشاء المستخدم بنجاح');
+        return $this->redirectAfterUserSave($request, 'تم إنشاء المستخدم بنجاح');
     }
 
-    public function show(User $user)
+    public function show(Request $request, User $user)
     {
-        $user->load(['roles', 'teachingCourses', 'enrolledCourses']);
+        $user->load(['roles', 'teachingCourses', 'enrolledCourses', 'family']);
         
         return Inertia::render('Admin/Users/Show', [
-            'user' => $user
+            'user' => $user,
+            'returnTo' => $this->returnContext($request),
         ]);
     }
 
-    public function edit(User $user)
+    public function edit(Request $request, User $user)
     {
         $user->load('roles');
         $roles = Role::all();
         
         return Inertia::render('Admin/Users/Edit', [
             'user' => $user,
-            'roles' => $roles
+            'roles' => $roles,
+            'families' => $this->familiesForSelect(),
+            'returnTo' => $this->returnContext($request),
         ]);
     }
 
     public function update(Request $request, User $user)
     {
-        if (! $request->filled('password')) {
+        if (! $request->boolean('change_password') || ! $request->filled('password')) {
             $request->merge([
                 'password' => null,
                 'password_confirmation' => null,
+                'change_password' => false,
             ]);
+        }
+
+        if (! $request->filled('family_id')) {
+            $request->merge(['family_id' => null]);
         }
 
         $validated = $request->validate([
@@ -115,6 +132,7 @@ class UserController extends Controller
             'phone' => ['nullable', 'string', 'max:30'],
             'specialty' => ['nullable', 'string', 'max:255'],
             'grade_level' => ['nullable', 'string', 'max:255'],
+            'family_id' => ['nullable', 'integer', 'exists:families,id'],
         ]);
 
         $role = strtolower($validated['role']);
@@ -127,6 +145,7 @@ class UserController extends Controller
             'phone' => $this->nullableString($validated['phone'] ?? null),
             'specialty' => $role === 'teacher' ? $this->nullableString($validated['specialty'] ?? null) : null,
             'grade_level' => $role === 'student' ? $this->nullableString($validated['grade_level'] ?? null) : null,
+            'family_id' => $role === 'student' ? ($validated['family_id'] ?? null) : null,
         ];
 
         if (!empty($validated['password'])) {
@@ -136,7 +155,7 @@ class UserController extends Controller
         $user->update($updateData);
         $user->syncRoles([$validated['role']]);
 
-        return redirect()->route('admin.users.index')->with('success', 'تم تحديث المستخدم بنجاح');
+        return $this->redirectAfterUserSave($request, 'تم تحديث المستخدم بنجاح');
     }
 
     public function destroy(User $user)
@@ -148,7 +167,7 @@ class UserController extends Controller
 
         $user->delete();
 
-        return redirect()->route('admin.users.index')->with('success', 'تم حذف المستخدم بنجاح');
+        return back()->with('success', 'تم حذف المستخدم بنجاح');
     }
 
     // صفحات منفصلة للمعلمين والطلاب
@@ -177,11 +196,15 @@ class UserController extends Controller
     public function students(Request $request)
     {
         $students = User::role('student')
-            ->with(['roles', 'enrolledCourses'])
+            ->with(['roles', 'family'])
+            ->withCount('enrolledCourses')
             ->when($request->search, function ($query, $search) {
-                $query->where('name', 'like', "%{$search}%")
-                      ->orWhere('email', 'like', "%{$search}%")
-                      ->orWhere('notification_email', 'like', "%{$search}%");
+                $query->where(function ($inner) use ($search) {
+                    $inner->where('name', 'like', "%{$search}%")
+                        ->orWhere('email', 'like', "%{$search}%")
+                        ->orWhere('notification_email', 'like', "%{$search}%")
+                        ->orWhere('phone', 'like', "%{$search}%");
+                });
             })
             ->orderBy($request->sort ?? 'created_at', $request->direction ?? 'desc')
             ->paginate(10)
@@ -278,5 +301,26 @@ class UserController extends Controller
         $trimmed = $value !== null ? trim($value) : '';
 
         return $trimmed === '' ? null : $trimmed;
+    }
+
+    private function familiesForSelect()
+    {
+        return Family::orderBy('name')->get(['id', 'name', 'phone', 'notification_email']);
+    }
+
+    private function returnContext(Request $request): string
+    {
+        $from = $request->input('from', $request->query('from'));
+
+        return $from === 'students' ? 'students' : 'users';
+    }
+
+    private function redirectAfterUserSave(Request $request, string $message)
+    {
+        $route = $this->returnContext($request) === 'students'
+            ? 'admin.students.index'
+            : 'admin.users.index';
+
+        return redirect()->route($route)->with('success', $message);
     }
 }

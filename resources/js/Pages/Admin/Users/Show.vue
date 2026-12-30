@@ -7,8 +7,18 @@ const page = usePage();
 const currentLocale = computed(() => page.props.locale || 'ar');
 
 const props = defineProps({
-    user: Object
+    user: Object,
+    returnTo: { type: String, default: 'users' },
 });
+
+const backHref = computed(() => (
+    props.returnTo === 'students' ? route('admin.students.index') : route('admin.users.index')
+));
+const editHref = computed(() => (
+    props.returnTo === 'students'
+        ? route('admin.users.edit', { user: props.user.id, from: 'students' })
+        : route('admin.users.edit', props.user.id)
+));
 
 const primaryRole = computed(() => props.user.roles?.[0]?.name ?? '');
 const normalizedPrimaryRole = computed(() => String(primaryRole.value).toLowerCase().trim());
@@ -41,6 +51,8 @@ const t = (key) => {
             role: 'Role',
             specialty: 'Specialty',
             grade_level: 'Grade / class',
+            family: 'Family',
+            effective_notification_email: 'Email used for notifications',
             not_set: 'Not set',
             courses_teaching: 'Courses teaching',
             courses_enrolled: 'Enrolled courses'
@@ -56,6 +68,8 @@ const t = (key) => {
             role: 'الدور',
             specialty: 'التخصص',
             grade_level: 'الصف الدراسي',
+            family: 'العائلة',
+            effective_notification_email: 'البريد المستخدم للإشعارات',
             not_set: 'غير محدد',
             courses_teaching: 'الكورسات التي يدرّسها',
             courses_enrolled: 'الكورسات المسجّل فيها'
@@ -78,13 +92,13 @@ const display = (value) => (value && String(value).trim() !== '' ? value : null)
             </div>
             <div class="flex gap-3">
                 <Link
-                    :href="route('admin.users.edit', user.id)"
+                    :href="editHref"
                     class="bg-indigo-600 text-white px-5 py-2.5 rounded-lg hover:bg-indigo-700 transition-colors"
                 >
                     {{ t('edit') }}
                 </Link>
                 <Link
-                    :href="route('admin.users.index')"
+                    :href="backHref"
                     class="bg-gray-600 text-white px-5 py-2.5 rounded-lg hover:bg-gray-700 transition-colors"
                 >
                     {{ t('back') }}
@@ -106,6 +120,19 @@ const display = (value) => (value && String(value).trim() !== '' ? value : null)
                     <div v-if="isTeacher || isStudent">
                         <p class="text-sm font-medium text-gray-500 mb-1">{{ t('notification_email') }}</p>
                         <p class="text-lg text-gray-900">{{ display(user.notification_email) ?? t('not_set') }}</p>
+                    </div>
+                    <div v-if="isStudent">
+                        <p class="text-sm font-medium text-gray-500 mb-1">{{ t('family') }}</p>
+                        <p class="text-lg text-gray-900">
+                            <Link v-if="user.family" :href="route('admin.families.show', user.family.id)" class="text-indigo-600 hover:text-indigo-900">
+                                {{ user.family.name }}
+                            </Link>
+                            <span v-else>{{ t('not_set') }}</span>
+                        </p>
+                    </div>
+                    <div v-if="isStudent">
+                        <p class="text-sm font-medium text-gray-500 mb-1">{{ t('effective_notification_email') }}</p>
+                        <p class="text-lg text-gray-900">{{ display(user.effective_notification_email) ?? t('not_set') }}</p>
                     </div>
                     <div>
                         <p class="text-sm font-medium text-gray-500 mb-1">{{ t('phone') }}</p>
