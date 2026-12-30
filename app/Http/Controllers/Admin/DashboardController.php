@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\User;
 use App\Models\Course;
 use App\Models\CourseEnrollment;
+use App\Models\CoursePayment;
 use App\Models\Family;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
@@ -24,6 +25,7 @@ class DashboardController extends Controller
             'totalEnrollments' => CourseEnrollment::count(),
             'activeEnrollments' => CourseEnrollment::where('status', 'enrolled')->count(),
             'completedCourses' => CourseEnrollment::where('status', 'completed')->count(),
+            'totalPayments' => CoursePayment::count(),
         ];
 
         // آخر النشاطات
