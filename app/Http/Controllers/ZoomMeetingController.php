@@ -5,6 +5,8 @@ use App\Http\Controllers\Controller;
 use App\Models\ZoomMeeting;
 use App\Models\Course;
 use App\Models\CourseSchedule;
+use App\Exceptions\ZoomAccountUnavailableException;
+use App\Services\ZoomAccountAllocator;
 use App\Services\ZoomService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -300,9 +302,44 @@ class ZoomMeetingController extends Controller
                 ], 403);
             }
 
+            $allocator = app(ZoomAccountAllocator::class);
+
+            $allocator->runExclusive(function () use ($meeting, $allocator) {
+                $account = $meeting->zoom_account_id
+                    ? ZoomAccount::find($meeting->zoom_account_id)
+                    : ZoomAccount::find(Auth::user()->zoom_account_id);
+
+                if ($account && $account->is_active && $allocator->isAccountBusy($account) && !$allocator->isMeetingLiveOnZoom($meeting)) {
+                    $availableAccount = $allocator->resolveAvailableAccount(Auth::user());
+                    $zoomService = new ZoomService($availableAccount);
+                    $created = $zoomService->createMeeting(Auth::user()->email, [
+                        'topic' => $meeting->topic,
+                        'type' => 1,
+                        'start_time' => now()->format('Y-m-d\TH:i:s'),
+                        'duration' => $meeting->duration ?: 60,
+                        'timezone' => $meeting->timezone ?? 'Asia/Riyadh',
+                    ]);
+
+                    $meeting->update([
+                        'zoom_meeting_id' => $created['zoom_meeting_id'],
+                        'zoom_account_id' => $availableAccount->id,
+                        'join_url' => $created['join_url'],
+                        'start_url' => $created['start_url'],
+                        'password' => $created['password'],
+                        'host_email' => $created['host_email'] ?? $meeting->host_email,
+                    ]);
+
+                    Log::info('Recreated scheduled meeting on an available Zoom account', [
+                        'meeting_id' => $meeting->id,
+                        'zoom_account_id' => $availableAccount->id,
+                    ]);
+                }
+            });
+
             DB::beginTransaction();
 
             // تحديث حالة الاجتماع
+            $meeting->refresh();
             $meeting->update([
                 'status' => 'started',
                 'updated_by' => Auth::id()
@@ -337,8 +374,19 @@ class ZoomMeetingController extends Controller
                 'start_url' => $meeting->start_url
             ]);
 
+        } catch (ZoomAccountUnavailableException $e) {
+            if (DB::transactionLevel() > 0) {
+                DB::rollBack();
+            }
+
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage()
+            ], $e->status);
         } catch (\Exception $e) {
-            DB::rollBack();
+            if (DB::transactionLevel() > 0) {
+                DB::rollBack();
+            }
             Log::error('Zoom Meeting Start Error: ' . $e->getMessage());
 
             return response()->json([
@@ -592,187 +640,200 @@ class ZoomMeetingController extends Controller
                 ], 400);
             }
 
-            // إنشاء بيانات الاجتماع
-            $meetingData = [
-                'topic' => $request->input('topic', 'اجتماع فوري'),
-                'type' => 1, // Instant meeting
-                'start_time' => now()->format('Y-m-d\TH:i:s'),
-                'duration' => $request->input('duration', 30),
-                'timezone' => 'Asia/Riyadh'
-            ];
+            $allocator = app(ZoomAccountAllocator::class);
 
-            Log::info('Creating instant meeting with data:', $meetingData);
+            return $allocator->runExclusive(function () use ($request, $teacher, $allocator) {
+                // إنشاء بيانات الاجتماع
+                $meetingData = [
+                    'topic' => $request->input('topic', 'اجتماع فوري'),
+                    'type' => 1, // Instant meeting
+                    'start_time' => now()->format('Y-m-d\TH:i:s'),
+                    'duration' => $request->input('duration', 30),
+                    'timezone' => 'Asia/Riyadh'
+                ];
 
-            $courseId = $request->input('course_id') ? (int) $request->input('course_id') : null;
+                Log::info('Creating instant meeting with data:', $meetingData);
 
-            // إن وُجد اجتماع نشط لنفس الكورس اليوم: أعد استخدامه بدل إنشاء جلسة جديدة
-            if ($courseId) {
-                $existingActive = ZoomMeeting::findActiveForCourseToday($courseId);
-                if ($existingActive) {
-                    MeetingAttendance::logAttendance(
-                        $existingActive->id,
-                        $teacher->id,
-                        MeetingAttendance::USER_TYPE_TEACHER,
-                        MeetingAttendance::ACTION_MEETING_START,
-                        [
-                            'zoom_meeting_id' => $existingActive->zoom_meeting_id,
-                            'course_id' => $courseId,
-                            'meeting_topic' => $existingActive->topic,
-                            'meeting_type' => 'instant',
-                            'reused_existing_session' => true,
-                        ]
-                    );
+                $courseId = $request->input('course_id') ? (int) $request->input('course_id') : null;
 
-                    Log::info('Reusing existing active meeting for course today', [
-                        'meeting_id' => $existingActive->id,
-                        'course_id' => $courseId,
-                        'teacher_id' => $teacher->id,
-                    ]);
+                // إن وُجد اجتماع نشط لنفس الكورس اليوم: أعد استخدامه فقط إذا كان Zoom ما زال حياً
+                if ($courseId) {
+                    $existingActive = ZoomMeeting::findActiveForCourseToday($courseId);
+                    if ($existingActive && $allocator->isMeetingReusable($existingActive)) {
+                        MeetingAttendance::logAttendance(
+                            $existingActive->id,
+                            $teacher->id,
+                            MeetingAttendance::USER_TYPE_TEACHER,
+                            MeetingAttendance::ACTION_MEETING_START,
+                            [
+                                'zoom_meeting_id' => $existingActive->zoom_meeting_id,
+                                'course_id' => $courseId,
+                                'meeting_topic' => $existingActive->topic,
+                                'meeting_type' => 'instant',
+                                'reused_existing_session' => true,
+                            ]
+                        );
 
-                    return response()->json([
-                        'success' => true,
-                        'message' => 'تم استئناف اجتماع اليوم الحالي',
-                        'data' => [
+                        Log::info('Reusing existing active meeting for course today', [
                             'meeting_id' => $existingActive->id,
-                            'start_url' => $existingActive->start_url,
-                            'join_url' => $existingActive->join_url,
-                            'password' => $existingActive->password,
-                            'reused' => true,
-                        ],
-                    ]);
-                }
+                            'course_id' => $courseId,
+                            'teacher_id' => $teacher->id,
+                        ]);
 
-                // إنهاء اجتماعات started قديمة (من أيام سابقة أو راكدة)
-                ZoomMeeting::where('course_id', $courseId)
-                    ->where('status', 'started')
-                    ->where('created_at', '<', now()->subHours(2))
-                    ->update([
-                        'status' => 'ended',
-                        'actual_end_time' => DB::raw('COALESCE(actual_end_time, NOW())'),
-                        'updated_at' => now(),
-                    ]);
-            }
-
-            // الحصول على ZoomService للمعلم
-            $zoomService = $this->getZoomService($teacher->id);
-
-            // إنشاء الاجتماع عبر Zoom Service
-            $meeting = $zoomService->createMeeting($teacher->email, $meetingData);
-            
-            Log::info('Meeting created successfully:', $meeting);
-
-            $existingToday = $courseId
-                ? ZoomMeeting::forCourseOnDate($courseId)->orderByDesc('id')->first()
-                : null;
-
-            $courseModel = $courseId ? Course::find($courseId) : null;
-            $sessionPrice = $courseModel ? (float) $courseModel->price : null;
-
-            if ($existingToday) {
-                // نفس اليوم: حدّث نفس السجل بروابط Zoom الجديدة بدل إنشاء صف مكرر
-                $existingToday->update([
-                    'course_schedule_id' => $request->input('course_schedule_id') ?: $existingToday->course_schedule_id,
-                    'zoom_meeting_id' => $meeting['zoom_meeting_id'],
-                    'zoom_account_id' => $teacher->zoom_account_id,
-                    'topic' => $meetingData['topic'] ?: $existingToday->topic,
-                    'actual_start_time' => $existingToday->actual_start_time ?: now(),
-                    'start_time' => $existingToday->start_time ?: now(),
-                    'actual_end_time' => null,
-                    'duration' => $meetingData['duration'],
-                    'session_price' => $existingToday->session_price ?? $sessionPrice,
-                    'join_url' => $meeting['join_url'],
-                    'start_url' => $meeting['start_url'],
-                    'password' => $meeting['password'],
-                    'status' => 'started',
-                    'host_email' => $teacher->email,
-                    'updated_by' => $teacher->id,
-                ]);
-
-                $zoomMeeting = $existingToday->fresh();
-
-                Log::info('Updated existing same-day meeting instead of creating duplicate', [
-                    'meeting_id' => $zoomMeeting->id,
-                    'course_id' => $courseId,
-                ]);
-            } else {
-                // أول جلسة لهذا الكورس اليوم
-                $zoomMeeting = ZoomMeeting::create([
-                    'course_id' => $courseId,
-                    'course_schedule_id' => $request->input('course_schedule_id'),
-                    'zoom_meeting_id' => $meeting['zoom_meeting_id'],
-                    'zoom_account_id' => $teacher->zoom_account_id,
-                    'topic' => $meetingData['topic'],
-                    'start_time' => now(),
-                    'actual_start_time' => now(),
-                    'duration' => $meetingData['duration'],
-                    'session_price' => $sessionPrice,
-                    'is_paid' => false,
-                    'join_url' => $meeting['join_url'],
-                    'start_url' => $meeting['start_url'],
-                    'password' => $meeting['password'],
-                    'status' => 'started',
-                    'host_email' => $teacher->email,
-                    'created_by' => $teacher->id,
-                    'updated_by' => $teacher->id,
-                ]);
-
-                if ($courseModel) {
-                    $courseModel->consumePrepaidForMeeting($zoomMeeting);
-                }
-
-                Log::info('Zoom meeting saved to database:', $zoomMeeting->toArray());
-            }
-
-            // تسجيل بداية الاجتماع للمعلم
-            MeetingAttendance::logAttendance(
-                $zoomMeeting->id,
-                $teacher->id,
-                MeetingAttendance::USER_TYPE_TEACHER,
-                MeetingAttendance::ACTION_MEETING_START,
-                [
-                    'zoom_meeting_id' => $meeting['zoom_meeting_id'],
-                    'course_id' => $courseId,
-                    'meeting_topic' => $meetingData['topic'],
-                    'meeting_type' => 'instant',
-                    'resumed_same_day' => (bool) $existingToday,
-                ]
-            );
-
-            Log::info('Teacher attendance logged for instant meeting', [
-                'meeting_id' => $zoomMeeting->id,
-                'teacher_id' => $teacher->id
-            ]);
-
-            // إرسال إشعار لجميع الطلاب المسجلين في الكورس (إذا كان الاجتماع مرتبط بكورس)
-            // لا نعيد الإشعار عند استئناف جلسة نفس اليوم
-            if ($courseId && !$existingToday) {
-                $course = $courseModel?->loadMissing('enrolledStudents') ?? Course::with('enrolledStudents')->find($courseId);
-                if ($course) {
-                    foreach ($course->enrolledStudents as $student) {
-                        $student->notify(new MeetingStartedNotification($zoomMeeting, $course));
+                        return response()->json([
+                            'success' => true,
+                            'message' => 'تم استئناف اجتماع اليوم الحالي',
+                            'data' => [
+                                'meeting_id' => $existingActive->id,
+                                'start_url' => $existingActive->start_url,
+                                'join_url' => $existingActive->join_url,
+                                'password' => $existingActive->password,
+                                'reused' => true,
+                            ],
+                        ]);
                     }
-                    
-                    Log::info('Meeting started notifications sent to students', [
-                        'meeting_id' => $zoomMeeting->id,
-                        'course_id' => $course->id,
-                        'students_count' => $course->enrolledStudents->count()
-                    ]);
+
+                    // إنهاء اجتماعات started قديمة (من أيام سابقة أو راكدة)
+                    ZoomMeeting::where('course_id', $courseId)
+                        ->where('status', 'started')
+                        ->where('created_at', '<', now()->subHours(2))
+                        ->update([
+                            'status' => 'ended',
+                            'actual_end_time' => DB::raw('COALESCE(actual_end_time, NOW())'),
+                            'updated_at' => now(),
+                        ]);
                 }
-            }
 
-            return response()->json([
-                'success' => true,
-                'message' => $existingToday
-                    ? 'تم استئناف اجتماع اليوم بنجاح'
-                    : 'تم إنشاء الاجتماع بنجاح',
-                'data' => [
+                $selectedAccount = $allocator->resolveAvailableAccount($teacher);
+                $zoomService = new ZoomService($selectedAccount);
+
+                // إنشاء الاجتماع عبر Zoom Service
+                $meeting = $zoomService->createMeeting($teacher->email, $meetingData);
+                
+                Log::info('Meeting created successfully:', $meeting);
+
+                $existingToday = $courseId
+                    ? ZoomMeeting::forCourseOnDate($courseId)->orderByDesc('id')->first()
+                    : null;
+
+                $courseModel = $courseId ? Course::find($courseId) : null;
+                $sessionPrice = $courseModel ? (float) $courseModel->price : null;
+
+                if ($existingToday) {
+                    // نفس اليوم: حدّث نفس السجل بروابط Zoom الجديدة بدل إنشاء صف مكرر
+                    $existingToday->update([
+                        'course_schedule_id' => $request->input('course_schedule_id') ?: $existingToday->course_schedule_id,
+                        'zoom_meeting_id' => $meeting['zoom_meeting_id'],
+                        'zoom_account_id' => $selectedAccount->id,
+                        'topic' => $meetingData['topic'] ?: $existingToday->topic,
+                        'actual_start_time' => now(),
+                        'start_time' => $existingToday->start_time ?: now(),
+                        'actual_end_time' => null,
+                        'duration' => $meetingData['duration'],
+                        'session_price' => $existingToday->session_price ?? $sessionPrice,
+                        'join_url' => $meeting['join_url'],
+                        'start_url' => $meeting['start_url'],
+                        'password' => $meeting['password'],
+                        'status' => 'started',
+                        'host_email' => $meeting['host_email'] ?? $teacher->email,
+                        'updated_by' => $teacher->id,
+                    ]);
+
+                    $zoomMeeting = $existingToday->fresh();
+
+                    Log::info('Updated existing same-day meeting instead of creating duplicate', [
+                        'meeting_id' => $zoomMeeting->id,
+                        'course_id' => $courseId,
+                        'zoom_account_id' => $selectedAccount->id,
+                    ]);
+                } else {
+                    // أول جلسة لهذا الكورس اليوم
+                    $zoomMeeting = ZoomMeeting::create([
+                        'course_id' => $courseId,
+                        'course_schedule_id' => $request->input('course_schedule_id'),
+                        'zoom_meeting_id' => $meeting['zoom_meeting_id'],
+                        'zoom_account_id' => $selectedAccount->id,
+                        'topic' => $meetingData['topic'],
+                        'start_time' => now(),
+                        'actual_start_time' => now(),
+                        'duration' => $meetingData['duration'],
+                        'session_price' => $sessionPrice,
+                        'is_paid' => false,
+                        'join_url' => $meeting['join_url'],
+                        'start_url' => $meeting['start_url'],
+                        'password' => $meeting['password'],
+                        'status' => 'started',
+                        'host_email' => $meeting['host_email'] ?? $teacher->email,
+                        'created_by' => $teacher->id,
+                        'updated_by' => $teacher->id,
+                    ]);
+
+                    if ($courseModel) {
+                        $courseModel->consumePrepaidForMeeting($zoomMeeting);
+                    }
+
+                    Log::info('Zoom meeting saved to database:', $zoomMeeting->toArray());
+                }
+
+                // تسجيل بداية الاجتماع للمعلم
+                MeetingAttendance::logAttendance(
+                    $zoomMeeting->id,
+                    $teacher->id,
+                    MeetingAttendance::USER_TYPE_TEACHER,
+                    MeetingAttendance::ACTION_MEETING_START,
+                    [
+                        'zoom_meeting_id' => $meeting['zoom_meeting_id'],
+                        'course_id' => $courseId,
+                        'meeting_topic' => $meetingData['topic'],
+                        'meeting_type' => 'instant',
+                        'resumed_same_day' => (bool) $existingToday,
+                        'zoom_account_id' => $selectedAccount->id,
+                        'switched_zoom_account' => (int) $selectedAccount->id !== (int) $teacher->zoom_account_id,
+                    ]
+                );
+
+                Log::info('Teacher attendance logged for instant meeting', [
                     'meeting_id' => $zoomMeeting->id,
-                    'start_url' => $meeting['start_url'],
-                    'join_url' => $meeting['join_url'],
-                    'password' => $meeting['password']
-                ]
-            ]);
+                    'teacher_id' => $teacher->id,
+                    'zoom_account_id' => $selectedAccount->id,
+                ]);
 
+                // إرسال إشعار لجميع الطلاب المسجلين في الكورس (إذا كان الاجتماع مرتبط بكورس)
+                // لا نعيد الإشعار عند استئناف جلسة نفس اليوم
+                if ($courseId && !$existingToday) {
+                    $course = $courseModel?->loadMissing('enrolledStudents') ?? Course::with('enrolledStudents')->find($courseId);
+                    if ($course) {
+                        foreach ($course->enrolledStudents as $student) {
+                            $student->notify(new MeetingStartedNotification($zoomMeeting, $course));
+                        }
+                        
+                        Log::info('Meeting started notifications sent to students', [
+                            'meeting_id' => $zoomMeeting->id,
+                            'course_id' => $course->id,
+                            'students_count' => $course->enrolledStudents->count()
+                        ]);
+                    }
+                }
+
+                return response()->json([
+                    'success' => true,
+                    'message' => $existingToday
+                        ? 'تم استئناف اجتماع اليوم بنجاح'
+                        : 'تم إنشاء الاجتماع بنجاح',
+                    'data' => [
+                        'meeting_id' => $zoomMeeting->id,
+                        'start_url' => $meeting['start_url'],
+                        'join_url' => $meeting['join_url'],
+                        'password' => $meeting['password']
+                    ]
+                ]);
+            });
+
+        } catch (ZoomAccountUnavailableException $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage()
+            ], $e->status);
         } catch (\Exception $e) {
             Log::error('Error creating instant meeting: ' . $e->getMessage());
             Log::error('Stack trace: ' . $e->getTraceAsString());

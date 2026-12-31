@@ -199,24 +199,98 @@ class ZoomService
     public function getMeeting($meetingId)
     {
         try {
-            $accessToken = $this->getAccessToken();
+            $meeting = $this->findMeeting($meetingId);
 
-            $response = Http::withHeaders([
-                'Authorization' => 'Bearer ' . $accessToken,
-                'Content-Type' => 'application/json'
-            ])->get($this->baseUrl . '/meetings/' . $meetingId);
-
-            if ($response->successful()) {
-                return $response->json();
+            if ($meeting === null) {
+                throw new \Exception('Failed to get Zoom meeting: meeting not found');
             }
 
-            Log::error('Zoom Get Meeting Error: ' . $response->body());
-            throw new \Exception('Failed to get Zoom meeting: ' . $response->body());
-
+            return $meeting;
         } catch (\Exception $e) {
             Log::error('Zoom Get Meeting Service Error: ' . $e->getMessage());
             throw $e;
         }
+    }
+
+    /**
+     * جلب اجتماع من Zoom، أو null إذا لم يعد موجوداً.
+     */
+    public function findMeeting($meetingId): ?array
+    {
+        $accessToken = $this->getAccessToken();
+
+        $response = Http::withHeaders([
+            'Authorization' => 'Bearer ' . $accessToken,
+            'Content-Type' => 'application/json'
+        ])->get($this->baseUrl . '/meetings/' . $meetingId);
+
+        if ($response->successful()) {
+            return $response->json();
+        }
+
+        if ($response->status() === 404 || (int) ($response->json('code') ?? 0) === 3001) {
+            return null;
+        }
+
+        Log::error('Zoom Get Meeting Error: ' . $response->body());
+        throw new \Exception('Failed to get Zoom meeting: ' . $response->body());
+    }
+
+    /**
+     * الاجتماعات الحية حالياً على حساب Zoom.
+     */
+    public function listLiveMeetings(): array
+    {
+        $accessToken = $this->getAccessToken();
+        $meetings = [];
+        $nextPageToken = null;
+
+        do {
+            $query = [
+                'type' => 'live',
+                'page_size' => 300,
+            ];
+
+            if ($nextPageToken) {
+                $query['next_page_token'] = $nextPageToken;
+            }
+
+            $response = Http::withHeaders([
+                'Authorization' => 'Bearer ' . $accessToken,
+                'Content-Type' => 'application/json'
+            ])->get($this->baseUrl . '/users/me/meetings', $query);
+
+            if (!$response->successful()) {
+                Log::error('Zoom List Live Meetings Error: ' . $response->body());
+                throw new \Exception('Failed to list live Zoom meetings: ' . $response->body());
+            }
+
+            $payload = $response->json() ?? [];
+            $meetings = array_merge($meetings, $payload['meetings'] ?? []);
+            $nextPageToken = $payload['next_page_token'] ?? null;
+        } while (!empty($nextPageToken));
+
+        return $meetings;
+    }
+
+    /**
+     * حالة حضور مستخدم حساب Zoom، مثل Offline أو In_Meeting.
+     */
+    public function getPresenceStatus(): ?string
+    {
+        $accessToken = $this->getAccessToken();
+
+        $response = Http::withHeaders([
+            'Authorization' => 'Bearer ' . $accessToken,
+            'Content-Type' => 'application/json'
+        ])->get($this->baseUrl . '/users/me/presence_status');
+
+        if ($response->successful()) {
+            return $response->json('status');
+        }
+
+        Log::error('Zoom Presence Status Error: ' . $response->body());
+        throw new \Exception('Failed to get Zoom presence status: ' . $response->body());
     }
 
     /**
